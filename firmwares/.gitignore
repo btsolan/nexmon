@@ -16,3 +16,5 @@ d11smc*.bin
 sr_source_code_*.bin
 rtecdc_dongle.bin
 rtecdc_pageable.bin
+/bcm4373a0/*/brcmfmac4373-ram.bin
+/bcm4373a0/*/brcmfmac4373-usb-sa-prod_v*.bin
