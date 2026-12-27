@@ -11,6 +11,7 @@ Read the relevant file before starting work in that area:
 - [docs/build.md](docs/build.md): dependencies, environment setup, building and installing a patch, logs, build statistics. Read before running any `make`.
 - [docs/architecture.md](docs/architecture.md): how patches are placed into the firmware, hook macros, `wrapper.c`, chip differences, ioctls. Read before writing or changing patch code.
 - [docs/adding-firmware.md](docs/adding-firmware.md): steps for supporting a new chip or firmware version.
+- [docs/ghidra.md](docs/ghidra.md): where Ghidra is installed, using it through GhidraMCP, importing firmware images. Read before analyzing a firmware binary.
 
 ## Generated files
 
