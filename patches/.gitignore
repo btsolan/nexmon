@@ -5,3 +5,28 @@ log
 gen
 *.o
 *.elf
+
+# build counter and temporary file
+BUILD_NUMBER
+tmp
+
+# patched firmware images (RAM_FILE/FW_FILE in definitions.mk) and backups
+*.bin
+*.bin_*
+*.trx
+*.orig
+*.backup
+w43439A0_*_combined.h
+
+# C files generated from firmware blobs
+**/src/*ucode*_compressed.c
+**/src/templateram*.c
+**/src/vasip.c
+**/src/dbg.c
+**/src/fp_dbg.c
+**/src/rom_data_dbg.c
+**/src/fp_rom_data_dbg.c
+
+# Magisk packages
+nexmon-magisk/system
+nexmon-magisk.zip
