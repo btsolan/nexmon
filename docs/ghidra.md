@@ -29,6 +29,32 @@ curl http://127.0.0.1:8089/check_connection    # {"status":"ok","server_kind":"g
 claude mcp add ghidra-mcp -- "$PWD/ghidra/GhidraMcp/venv/bin/bridge-mcp-ghidra"
 ```
 
+## CPU cores and Ghidra languages
+
+Broadcom Wi-Fi chips use two main types of ARM core. `NEXMON_ARCH` in the firmware's `definitions.mk` says which one a chip has, and that decides the Ghidra language:
+
+| `NEXMON_ARCH` | Core | Chips, for example | Ghidra language | Default mode |
+|---|---|---|---|---|
+| `armv7-r` | Cortex-R (real-time), older chips | bcm43455c0, bcm4366c0, bcm4375b1 | `ARM:LE:32:Cortex` | Thumb |
+| `armv7-a` | Cortex-A (application), newer chips | bcm4398d0, bcm4389c1, bcm4390b1, bcm43684b0, bcm6715b0 | `ARM:LE:32:v7` | ARM |
+
+A few small, old chips (such as bcm43430a1 and bcm43439a0) are `armv7-m` (Cortex-M). They also use `ARM:LE:32:Cortex`.
+
+**Vector table**
+
+- `armv7-r` and `armv7-a`: eight 4-byte entries that each hold a branch *instruction* (reset, undefined instruction, SVC, prefetch abort, data abort, reserved, IRQ, FIQ).
+- `armv7-a` can also move the table by writing its address to the VBAR register. The bcm4398d0 firmware does this in `arm_reloc_excvtbl` (`mcr p15,0,r0,c12,c0,0`).
+- `armv7-m`: a table of handler *addresses*, with the initial stack pointer first. `ARM:LE:32:Cortex` assumes this layout and creates names for it at address 0. Ignore them on `armv7-r` chips.
+
+**ARM or Thumb**
+
+Most of the firmware is Thumb on both types, but `armv7-r` and `armv7-a` can also run ARM code, for example the ThreadX assembly routines in the bcm4398d0 firmware. The language only sets the default, so decide per function:
+
+- If bit 0 of a function pointer is set, the function is Thumb and starts at the address minus 1. Disassemble and label it there.
+- If bit 0 of a function pointer is clear, the function is ARM.
+- Symbol map files don't have bit 0 set even for Thumb functions, so there it says nothing. Use pointers to the function or its bytes instead.
+- With `ARM:LE:32:v7`, set the `TMode` register to 1 before disassembling Thumb code by hand (**Disassemble - Thumb**, or F12).
+
 ## Step 1: dump the ROM
 
 Do this before any analysis. Much of the firmware's code lives in the chip's ROM, and without it calls into the ROM lead nowhere in Ghidra.
@@ -65,12 +91,36 @@ The firmware file is smaller than the RAM, but its code refers to RAM addresses 
    truncate -s $((0x240000)) ghidra/images/ram.bin                            # RAMSIZE; must not be smaller than the firmware
    ```
 
-2. Import the ROM as the first block: `import_file` with the absolute path, `project_folder` set to the chip's folder, `language="ARM:LE:32:Cortex"` and `auto_analyze=false`. If `ROMSTART` isn't 0, call `set_image_base` with it now. Don't call it after step 3, because it moves every block.
+2. Import the ROM as the first block: `import_file` with the absolute path, `project_folder` set to the chip's folder, `language` set for the chip's core (see [CPU cores and Ghidra languages](#cpu-cores-and-ghidra-languages)) and `auto_analyze=false`. If `ROMSTART` isn't 0, call `set_image_base` with it now. Don't call it after step 3, because it moves every block.
 3. Add the firmware as the second block. GhidraMCP can't add a file to an existing program, so ask the user to do this in the CodeBrowser: **File > Add To Program**, choose `ram.bin`, open **Options**, and set the block name to `ram` and the base address to `RAMSTART`.
 4. In **Window > Memory Map**, check both blocks against the table and rename the first to `rom`. Make `rom` read-only (`set_memory_block` with `write=false`), so the decompiler treats its contents as constants.
-5. Only now analyze: `reanalyze`, wait for `analysis_status` to report it is finished, then `save_program`.
+5. If the firmware comes with a symbol map, apply it now (see [Applying a Broadcom symbol map](#applying-a-broadcom-symbol-map)).
+6. Only now analyze: `reanalyze`, wait for `analysis_status` to report it is finished, then `save_program`.
 
-`ARM:LE:32:Cortex` makes Thumb the default, which suits Thumb-only firmware. It also assumes a Cortex-M vector table, so ignore the vector names it creates at address 0 on `armv7-r` chips.
+Sizes in `definitions.mk` are hexadecimal. Keep the `0x` when entering one in Ghidra: `400000` without it loads only 400,000 bytes.
+
+### Without a ROM dump
+
+The firmware can be loaded alone: import the padded `ram.bin` as **Raw Binary** with the chip's language, block name `ram` and base address `RAMSTART`. Add the ROM later with **File > Add To Program** at `ROMSTART`, then make it read-only. Until then, calls into the ROM leave error bookmarks, which can be deleted once the ROM is loaded.
+
+## Applying a Broadcom symbol map
+
+Some firmware comes with a symbol map, such as `firmwares/bcm4398d0/24_100_671_55_r1085768/fw_bcmdhd.map_4398_d0`. `ghidra/scripts/BroadcomSystemMapImport.java` applies it. A map only fits the exact firmware build it came with; the script checks this using the `__ramfnptr_` pointers and stops if they don't match.
+
+Run it from the Script Manager before auto-analysis, and again after adding the ROM. It skips symbols without loaded memory and keeps names, comments and data types that are already set.
+
+| In the map | Meaning | In Ghidra |
+|---|---|---|
+| type `W` | RAM function | function |
+| `X__bcmromfn` | ROM function `X` | function |
+| `__X__tcpatched_N` | ROM function `X`, patched at runtime | second label on that function |
+| other type `A` | ROM data | label |
+| `file$name` | static symbol `name` from `file.c` | `file::name`, with `file$name` as second label |
+| `__ramfnptr_X` | pointer to RAM function `X` | `ram_function_ptr` |
+| `X__pathdr`, `X__patentry` | ROM patch: address and pointer, 16 new bytes | `rom_patch_hdr`, `rom_patch_entry` |
+| `vstr_X`, `rstr_X` | strings | string |
+
+ROM patches are not applied to the ROM. Comments on the ROM function and on its RAM replacement link the two. Tables other than those above are only labeled, because the map has no sizes or types.
 
 ## Using the tools
 

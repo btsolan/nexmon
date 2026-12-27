@@ -26,8 +26,15 @@
 //                           clones of C functions (name.isra.N, name.part.N, ...)
 //   a                       assembler constant, not an address: ignored
 //   everything else         data
-//   file$name               static symbol "name" from file.c
+//   file$name               static symbol "name" from file.c. Gets the primary name
+//                           file::name; file$name is kept as a second label
 //   __ramfnptr_X            32-bit pointer to RAM function X
+//   X__pathdr               patch table entry: ROM address (16-byte aligned), patch pointer
+//   X__patentry             the 16 bytes that replace the ROM contents at that address
+//   vstr_X, rstr_X          C strings
+//
+// ROM patches are not applied to the ROM. They are decoded, and comments on the ROM function
+// and on its RAM replacement link the two.
 //
 // Function addresses in the map don't have the Thumb bit set. The instruction set of a
 // function is therefore decided by, in this order:
@@ -37,28 +44,37 @@
 //   4. the first four words: ARM if all of them look like ARM instructions, else Thumb
 //
 // Run it before auto-analysis. Symbols without a memory block are skipped, so run it again
-// after adding the ROM. Names set by the user stay primary.
+// after adding the ROM. Names, comments and data types that are already set are kept.
 //
 //@category Broadcom
 
 import java.io.*;
 import java.util.*;
-import java.util.regex.Pattern;
+import java.util.regex.*;
 
 import ghidra.app.cmd.disassemble.ArmDisassembleCommand;
 import ghidra.app.cmd.function.CreateFunctionCmd;
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.address.Address;
+import ghidra.program.model.data.*;
 import ghidra.program.model.lang.Register;
-import ghidra.program.model.listing.Instruction;
+import ghidra.program.model.listing.*;
 import ghidra.program.model.mem.MemoryAccessException;
 import ghidra.program.model.symbol.*;
+import ghidra.program.model.util.CodeUnitInsertionException;
+import ghidra.util.exception.DuplicateNameException;
 import ghidra.util.exception.InvalidInputException;
 
 public class BroadcomSystemMapImport extends GhidraScript {
 
 	private static final String ROM_SUFFIX = "__bcmromfn";
 	private static final String RAM_POINTER_PREFIX = "__ramfnptr_";
+	private static final String PATCH_HEADER_SUFFIX = "__pathdr";
+	private static final String PATCH_ENTRY_SUFFIX = "__patentry";
+	private static final int PATCH_SIZE = 16;
+	private static final CategoryPath TYPE_CATEGORY = new CategoryPath("/Broadcom");
+	private static final Pattern STRING = Pattern.compile("(.+\\$)?[vr]str_.+");
+	private static final Pattern STATIC_NAME = Pattern.compile("(\\w+)\\$(.+)");
 	private static final Pattern ROM_PATCHED = Pattern.compile("__.+__tcpatched_\\d+");
 	private static final Pattern COMPILER_CLONE =
 		Pattern.compile(".+\\.(isra|part|constprop|cold)(\\.\\d+)*");
@@ -96,6 +112,7 @@ public class BroadcomSystemMapImport extends GhidraScript {
 	private final Map<String, Long> functionsByName = new HashMap<>();
 	private final Map<Long, Boolean> thumbByPointer = new HashMap<>();
 	private final Map<String, List<String>> problems = new LinkedHashMap<>();
+	private final Map<String, Long> addressByName = new HashMap<>();
 	private Register tmode;
 
 	@Override
@@ -113,6 +130,7 @@ public class BroadcomSystemMapImport extends GhidraScript {
 			return;
 		}
 		apply();
+		createData();
 
 		for (Map.Entry<String, List<String>> problem : problems.entrySet()) {
 			List<String> items = problem.getValue();
@@ -207,6 +225,9 @@ public class BroadcomSystemMapImport extends GhidraScript {
 		for (Map.Entry<Long, Entry> e : entries.entrySet()) {
 			Entry entry = e.getValue();
 			entry.symbols.sort(Comparator.comparingInt(this::rank)); // stable
+			for (MapSymbol symbol : entry.symbols) {
+				addressByName.putIfAbsent(symbol.name, e.getKey());
+			}
 			if (entry.symbols.stream().anyMatch(this::isFunction)) {
 				entry.kind = Kind.FUNCTION;
 				for (MapSymbol symbol : entry.symbols) {
@@ -323,29 +344,214 @@ public class BroadcomSystemMapImport extends GhidraScript {
 		Symbol best = null;
 		for (MapSymbol symbol : entry.symbols) {
 			try {
-				Symbol label = null;
-				// Also finds the name of an existing function, which createLabel would not
-				for (Symbol s : table.getSymbols(addr)) {
-					if (s.getName().equals(symbol.name)) {
-						label = s;
-					}
-				}
-				if (label == null) {
-					label = table.createLabel(addr, symbol.name, SourceType.IMPORTED);
+				Symbol label = createLabel(addr, symbol.name, currentProgram.getGlobalNamespace());
+				Matcher matcher = STATIC_NAME.matcher(symbol.name);
+				if (matcher.matches() && !isPatchTable(symbol.name) &&
+					!ROM_PATCHED.matcher(symbol.name).matches()) {
+					Namespace file = table.getOrCreateNameSpace(
+						currentProgram.getGlobalNamespace(), matcher.group(1),
+						SourceType.IMPORTED);
+					label = createLabel(addr, matcher.group(2), file);
 				}
 				count++;
 				if (best == null) {
 					best = label;
 				}
 			}
-			catch (InvalidInputException e) {
+			catch (InvalidInputException | DuplicateNameException e) {
 				problem("Labels that could not be created", addr + " " + symbol.name);
 			}
 		}
 		if (best != null && !keepPrimary && !best.isPrimary()) {
-			best.setPrimary();
+			makePrimary(addr, best);
 		}
 		return count;
+	}
+
+	private void makePrimary(Address addr, Symbol label) {
+		Function function = getFunctionAt(addr);
+		if (function == null) {
+			label.setPrimary();
+			return;
+		}
+		// The primary symbol of a function is the function itself, so swap the two names
+		Symbol symbol = function.getSymbol();
+		String oldName = symbol.getName();
+		Namespace oldNamespace = symbol.getParentNamespace();
+		boolean hadName = symbol.getSource() != SourceType.DEFAULT;
+		String name = label.getName();
+		Namespace namespace = label.getParentNamespace();
+		try {
+			label.delete();
+			symbol.setNameAndNamespace(name, namespace, SourceType.IMPORTED);
+			if (hadName) {
+				createLabel(addr, oldName, oldNamespace);
+			}
+		}
+		catch (Exception e) {
+			problem("Functions that could not be renamed", addr + " " + name);
+		}
+	}
+
+	private Symbol createLabel(Address addr, String name, Namespace namespace)
+			throws InvalidInputException {
+		SymbolTable table = currentProgram.getSymbolTable();
+		// Also finds the name of an existing function
+		Symbol existing = table.getSymbol(name, addr, namespace);
+		return existing != null ? existing
+				: table.createLabel(addr, name, namespace, SourceType.IMPORTED);
+	}
+
+	private boolean isPatchTable(String name) {
+		return name.endsWith(PATCH_HEADER_SUFFIX) || name.endsWith(PATCH_ENTRY_SUFFIX);
+	}
+
+	/** Defines strings, function pointers and the ROM patch tables. */
+	private void createData() throws Exception {
+		DataTypeManager dtm = currentProgram.getDataTypeManager();
+
+		StructureDataType entryType = new StructureDataType(TYPE_CATEGORY, "rom_patch_entry", 0);
+		entryType.add(new ArrayDataType(ByteDataType.dataType, PATCH_SIZE, 1), "bytes",
+			"replaces the ROM contents at rom_patch_hdr.rom_addr");
+		StructureDataType headerType = new StructureDataType(TYPE_CATEGORY, "rom_patch_hdr", 0);
+		headerType.add(new PointerDataType(VoidDataType.dataType, 4), "rom_addr",
+			"16-byte aligned address to patch");
+		headerType.add(new PointerDataType(entryType, 4), "patch", null);
+
+		// Pointer that ignores the Thumb bit, so that it refers to the function itself
+		TypeDef pointer = new PointerTypedefBuilder(VoidDataType.dataType, 4, dtm)
+				.bitMask(0xfffffffeL).build();
+		pointer.setName("ram_function_ptr");
+		pointer.setCategoryPath(TYPE_CATEGORY);
+
+		int strings = 0;
+		int pointers = 0;
+		int headers = 0;
+		int patches = 0;
+		int linked = 0;
+		monitor.initialize(entries.size(), "Creating data");
+		for (Map.Entry<Long, Entry> e : entries.entrySet()) {
+			monitor.increment();
+			Address addr = toAddr(e.getKey());
+			if (e.getValue().kind == Kind.FUNCTION || !isLoaded(addr)) {
+				continue;
+			}
+			for (MapSymbol symbol : e.getValue().symbols) {
+				String name = symbol.name;
+				if (name.startsWith(RAM_POINTER_PREFIX)) {
+					pointers += define(addr, pointer, 4);
+				}
+				else if (name.endsWith(PATCH_ENTRY_SUFFIX)) {
+					patches += define(addr, entryType, PATCH_SIZE);
+				}
+				else if (name.endsWith(PATCH_HEADER_SUFFIX)) {
+					headers += define(addr, headerType, 8);
+					linked += linkPatch(addr, stripSuffix(name, PATCH_HEADER_SUFFIX));
+				}
+				else if (STRING.matcher(name).matches()) {
+					int length = stringLength(e.getKey());
+					if (length > 0) {
+						strings += define(addr, TerminatedStringDataType.dataType, length);
+					}
+					else {
+						problem("Not a string, only labeled", describe(addr));
+					}
+				}
+				else {
+					continue;
+				}
+				break;
+			}
+		}
+		println("Data defined: " + strings + " strings, " + pointers + " function pointers, " +
+			headers + " patch headers, " + patches + " patch entries");
+		println("ROM patches linked to their RAM functions: " + linked);
+	}
+
+	/** Returns 1 if the data was created, 0 if something is already defined there. */
+	private int define(Address addr, DataType type, int length) {
+		Listing listing = currentProgram.getListing();
+		if (listing.getDefinedDataAt(addr) != null) {
+			return 0;
+		}
+		try {
+			listing.createData(addr, type, length);
+			return 1;
+		}
+		catch (CodeUnitInsertionException e) {
+			problem("Data that could not be created", describe(addr) + ": " + e.getMessage());
+			return 0;
+		}
+	}
+
+	/** Length including the terminator, or 0 if this isn't text ending before the next symbol. */
+	private int stringLength(long offset) throws MemoryAccessException {
+		Long next = entries.higherKey(offset);
+		for (long o = offset; next == null || o < next; o++) {
+			Address addr = toAddr(o);
+			if (!isLoaded(addr)) {
+				return 0;
+			}
+			byte c = getByte(addr);
+			if (c == 0) {
+				return (int) (o - offset) + 1;
+			}
+			if ((c < 0x20 || c == 0x7f) && c != '\t' && c != '\n' && c != '\r') {
+				return 0;
+			}
+		}
+		return 0;
+	}
+
+	/**
+	 * Checks that a patch really makes the ROM function jump to the RAM function of the same
+	 * name, and if so links both with comments. Returns 1 if it does.
+	 */
+	private int linkPatch(Address header, String function) throws MemoryAccessException {
+		Long rom = addressByName.get(function + ROM_SUFFIX);
+		Long ram = functionsByName.get(function);
+		if (rom == null || ram == null || !isLoaded(header.add(7))) {
+			problem("ROM patches that could not be linked", describe(header));
+			return 0;
+		}
+		long romAddr = getInt(header) & 0xffffffffL;
+		Address patch = toAddr(getInt(header.add(4)) & 0xffffffffL);
+		long skip = rom - romAddr;
+		if (skip < 0 || skip > PATCH_SIZE - 4 || !isLoaded(patch.add(PATCH_SIZE - 1)) ||
+			branchTarget(patch.add(skip), rom) != ram) {
+			problem("ROM patches that could not be linked", describe(header));
+			return 0;
+		}
+		addPlateComment(toAddr(rom), "Patched at runtime: jumps to {@address " + toAddr(ram) +
+			"}\nPatch: {@address " + header + "}");
+		addPlateComment(toAddr(ram), "Replaces ROM function {@address " + toAddr(rom) +
+			"}\nPatch: {@address " + header + "}");
+		return 1;
+	}
+
+	/** Target of the Thumb B.W stored at addr when it executes at pc, or -1 if it isn't one. */
+	private long branchTarget(Address addr, long pc) throws MemoryAccessException {
+		int hw1 = getShort(addr) & 0xffff;
+		int hw2 = getShort(addr.add(2)) & 0xffff;
+		if ((hw1 & 0xf800) != 0xf000 || (hw2 & 0xd000) != 0x9000) {
+			return -1;
+		}
+		int s = (hw1 >> 10) & 1;
+		int i1 = 1 ^ ((hw2 >> 13) & 1) ^ s;
+		int i2 = 1 ^ ((hw2 >> 11) & 1) ^ s;
+		int offset = (-s << 24) | (i1 << 23) | (i2 << 22) | ((hw1 & 0x3ff) << 12) |
+			((hw2 & 0x7ff) << 1);
+		return pc + 4 + offset;
+	}
+
+	private void addPlateComment(Address addr, String comment) {
+		if (isLoaded(addr) && getPlateComment(addr) == null) {
+			setPlateComment(addr, comment);
+		}
+	}
+
+	private String stripSuffix(String name, String suffix) {
+		return name.substring(0, name.length() - suffix.length());
 	}
 
 	private boolean isThumb(Address addr, Entry entry) {
@@ -396,7 +602,7 @@ public class BroadcomSystemMapImport extends GhidraScript {
 
 	private String describe(Address addr) {
 		Symbol symbol = currentProgram.getSymbolTable().getPrimarySymbol(addr);
-		return addr + " " + (symbol == null ? "" : symbol.getName());
+		return addr + " " + (symbol == null ? "" : symbol.getName(true));
 	}
 
 	private void problem(String category, String detail) {
