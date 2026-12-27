@@ -9,6 +9,7 @@ Ghidra is used to find the firmware addresses needed for `definitions.mk` and `w
 | GhidraMCP 7.2.0 downloads and full README | `ghidra/GhidraMcp/` (note the case) |
 | MCP bridge | `ghidra/GhidraMcp/venv/bin/bridge-mcp-ghidra` |
 | Ghidra 12.2 API docs | `/opt/ghidra/ghidra_12.2_PUBLIC/docs/api/index.html |
+| Ghidra project scripts | `ghidra/scripts`, All scripts are written in java |
 
 ## How GhidraMCP connects
 
