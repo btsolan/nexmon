@@ -4,3 +4,5 @@
 /ghidra/projects/
 .venv/
 venv/
+*.a
+*.o
