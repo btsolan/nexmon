@@ -22,6 +22,10 @@ else if [[ $HOSTUNAME == "Linux" ]] && [[ $PLATFORMUNAME == "armv7l" || $PLATFOR
     export CC=$NEXMON_ROOT/buildtools/gcc-arm-none-eabi-5_4-2016q2-linux-armv7l/bin/arm-none-eabi-
     export CCPLUGIN=$NEXMON_ROOT/buildtools/gcc-nexmon-plugin-arm/nexmon.so
     export ZLIBFLATE="zlib-flate -compress"
+    # 32-bit libraries for cc1 on 64-bit hosts, see buildtools/armhf-libs/build.sh
+    if [[ $PLATFORMUNAME == "aarch64" && -d $NEXMON_ROOT/buildtools/armhf-libs/lib && ":$LD_LIBRARY_PATH:" != *":$NEXMON_ROOT/buildtools/armhf-libs/lib:"* ]]; then
+        export LD_LIBRARY_PATH=$NEXMON_ROOT/buildtools/armhf-libs/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+    fi
 else
     echo "Platform not supported!"
 fi
