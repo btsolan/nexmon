@@ -1,7 +1,6 @@
 /.vscode/
 /.claude/
-/ghidra/GhidraMcp/
-/ghidra/projects/
+/ghidra/
 .venv/
 venv/
 *.a
