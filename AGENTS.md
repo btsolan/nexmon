@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -22,3 +22,6 @@ Read the relevant file before starting work in that area:
 ## Generated files
 
 `obj/`, `log/`, `gen/` and the files extracted in `firmwares/` are gitignored. In patch projects, `patches/.gitignore` also covers the built firmware binary, `BUILD_NUMBER` and generated `src/*_compressed.c`/`src/templateram*.c`: don't edit them. If a new project generates files under other names, add them there.
+
+# Configuration management
+This project is stored in a git repo. No git commits or pushes are to be made. The user must manually perform all commit and pushes.
