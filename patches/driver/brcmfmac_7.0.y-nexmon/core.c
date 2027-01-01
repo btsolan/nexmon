@@ -885,6 +885,12 @@ static int brcmf_net_mon_stop(struct net_device *ndev)
 static netdev_tx_t brcmf_net_mon_start_xmit(struct sk_buff *skb,
 					    struct net_device *ndev)
 {
+	struct brcmf_if *ifp = netdev_priv(ndev);
+
+	/* NEXMON: the firmware injects frames sent on its monitor interface */
+	if (brcmf_nexmon_fw_mon_if(ifp->drvr))
+		return brcmf_netdev_start_xmit(skb, ndev);
+
 	dev_kfree_skb_any(skb);
 
 	return NETDEV_TX_OK;

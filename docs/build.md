@@ -39,5 +39,5 @@ make unload   # unload brcmfmac, `sudo modprobe brcmfmac` then loads the stock d
 - `brcmfmac` requests a vendor module when it finds an adapter (`bca` for the 4366c0, `wcc` for the 43455c0). `make load` writes `/run/modprobe.d/brcmfmac-nexmon.conf` so that our module is loaded and not the stock one. Don't load the modules with plain `insmod`.
 - Modules only load on the exact kernel release they were built for. `make KVER=<release>` builds for another installed kernel.
 - On ARM, `make install-firmware` in a patch project loads only `brcmfmac.ko`. Run `make load` here afterwards.
-- Monitor mode depends on the bus. On SDIO and USB the interface is created in the nexmon firmware and monitor mode 2 (radiotap) is set. On PCIe the stock host-side interface and monitor mode 3 are used.
+- Monitor mode depends on the bus. On SDIO and USB the interface is created in the nexmon firmware and monitor mode 2 (radiotap) is set. On PCIe the stock host-side interface and monitor mode 3 are used. Frame injection through the monitor interface works only on SDIO and USB, on PCIe the frames are dropped.
 - `nexutil` talks to the primary interface of the adapter that was attached last, over netlink protocol 31.
