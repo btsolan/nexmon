@@ -36,7 +36,7 @@ make unload   # unload brcmfmac, `sudo modprobe brcmfmac` then loads the stock d
 
 - Signing uses Ubuntu's DKMS key in `/var/lib/shim-signed/mok`. For another key, pass `MOK_KEY=<private key> MOK_CERT=<DER certificate>`. The key must be enrolled on the machine.
 - `make load` doesn't install anything, a reboot returns to the stock driver. It disconnects a Broadcom adapter that is in use.
-- `brcmfmac` requests a vendor module when it finds an adapter (`bca` for the 4366c0, `wcc` for the 43455c0). `make load` writes `/run/modprobe.d/brcmfmac-nexmon.conf` so that our module is loaded and not the stock one. Don't load the modules with plain `insmod`.
+- `brcmfmac` requests a vendor module when it finds an adapter (`bca` for the BCM43465 and other 4366 chips, `wcc` for the 43455c0). `make load` writes `/run/modprobe.d/brcmfmac-nexmon.conf` so that our module is loaded and not the stock one. Don't load the modules with plain `insmod`.
 - Modules only load on the exact kernel release they were built for. `make KVER=<release>` builds for another installed kernel.
 - On ARM, `make install-firmware` in a patch project loads only `brcmfmac.ko`. Run `make load` here afterwards.
 - Monitor mode depends on the bus. On SDIO and USB the interface is created in the nexmon firmware and monitor mode 2 (radiotap) is set. On PCIe the stock host-side interface and monitor mode 3 are used. Frame injection through the monitor interface works only on SDIO and USB, on PCIe the frames are dropped.
