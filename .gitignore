@@ -3,5 +3,6 @@
 /ghidra/
 .venv/
 venv/
+/kernel/
 *.a
 *.o
